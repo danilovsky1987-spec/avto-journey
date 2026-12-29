@@ -175,7 +175,7 @@ async function remember(previous,value){
     key=await crypto.subtle.deriveKey({name:'PBKDF2',salt:Uint8Array.from(meta.salt.match(/../g),n=>parseInt(n,16)),iterations:600000,hash:'SHA-256'},raw,{name:'AES-GCM',length:256},true,['encrypt','decrypt'])
    }
    if(!key||!authKey)return;msg.textContent='Проверяю доступ…';if(navigator.onLine)await signIn();
-   const html=dec.decode(await unpack('main',meta.files.main,'part/')).replace('href="/app.webmanifest"','href="./app.webmanifest"').replace('href="/apple.png"','href="./apple.png"').replace('href="/login"','href="./"').replace('window.autoFresh=localStorage.length===0','window.autoFresh=!Object.keys(localStorage).some(k=>/^(auto-|kia-|tayron-|sportage-)/.test(k))');
+   const html=dec.decode(await unpack('main',meta.files.main,'part/')).replace('href="/app.webmanifest"','href="./app.webmanifest?v=roadA"').replace('<link rel="apple-touch-icon" href="/apple.png">','<link rel="icon" type="image/png" sizes="32x32" href="./road-a.png"><link rel="apple-touch-icon" sizes="180x180" href="./apple.png?v=roadA">').replace('href="/login"','href="./"').replace('window.autoFresh=localStorage.length===0','window.autoFresh=!Object.keys(localStorage).some(k=>/^(auto-|kia-|tayron-|sportage-)/.test(k))');
    if(pass){try{await remember(null,{key,authKey})}catch{sessionStorage.removeItem('avJourneySession')}}
    field.value='';window.avVault={request,attach};
    document.open();document.write(html);document.close()
