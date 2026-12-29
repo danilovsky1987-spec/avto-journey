@@ -17,7 +17,8 @@ const db='https://avto-journey-home-default-rtdb.europe-west1.firebasedatabase.a
       if(!/^AIza[\w-]{35}$/.test(clientId))throw Error('settings')
     }
     const identity=async tag=>hex(await crypto.subtle.sign('HMAC',authKey,enc.encode('avto-journey-home:'+tag)));
-    const res=await fetch('https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key='+encodeURIComponent(clientId),{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:'personal-'+(await identity('user')).slice(0,24)+'@example.com',password:await identity('auth'),returnSecureToken:true}),signal:AbortSignal.timeout(30000)});
+    if(!authKey.email)authKey={email:'personal-'+(await identity('user')).slice(0,24)+'@example.com',password:await identity('auth')};
+    const res=await fetch('https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key='+encodeURIComponent(clientId),{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify({...authKey,returnSecureToken:true}),signal:AbortSignal.timeout(30000)});
     if(!res.ok)throw Error(res.status===400?'auth':'server');
     const j=await res.json();if(!j.idToken)throw Error('auth');
     access=j.idToken;expires=Date.now()+Number(j.expiresIn||3600)*900;return access
@@ -137,9 +138,31 @@ const db='https://avto-journey-home-default-rtdb.europe-west1.firebasedatabase.a
      const lock=document.createElement('button');lock.textContent='Закрыть проект и запросить пароль';lock.className='btn2';lock.type='button';lock.onclick=async()=>{const sid=sessionStorage.getItem('avJourneySession');sessionStorage.removeItem('avJourneySession');if(sid)await remember(sid,{locked:true}).catch(()=>{});location.reload()};box.querySelector('summary').after(lock);
    },{once:true});
  }
- async function remember(id,value){
+async function remember(previous,value){
+  // The encrypted ticket stays in this tab. The device store only holds a random wrapping key.
+  const slot='avJourneySession';
   const db=await new Promise((ok,bad)=>{const q=indexedDB.open('av-journey-lock',1);q.onupgradeneeded=()=>q.result.createObjectStore('sessions');q.onsuccess=()=>ok(q.result);q.onerror=()=>bad(q.error)});
-  try{return await new Promise((ok,bad)=>{const t=db.transaction('sessions',value?'readwrite':'readonly'),s=t.objectStore('sessions');if(value){s.clear();s.put(value,id)}const q=s.get(id);t.oncomplete=()=>ok(q.result);t.onabort=()=>bad(t.error)})}finally{db.close()}
+  try{
+   const id=previous?JSON.parse(previous).id:crypto.randomUUID();
+   const local=value&&!value.locked?crypto.getRandomValues(new Uint8Array(32)):null;
+   const bytes=await new Promise((ok,bad)=>{
+     const tx=db.transaction('sessions',value?'readwrite':'readonly'),s=tx.objectStore('sessions');
+     if(local){s.clear();s.put(local,id)}
+     if(value?.locked)s.delete(id);
+     const get=s.get(id);tx.oncomplete=()=>ok(get.result);tx.onabort=()=>bad(tx.error)
+   });
+   if(!bytes)return;
+   const wrapping=await crypto.subtle.importKey('raw',bytes,'AES-GCM',false,['encrypt','decrypt']);
+   if(local){
+    if(!value.authKey.email)return;
+    const iv=crypto.getRandomValues(new Uint8Array(12)),raw=await crypto.subtle.exportKey('raw',value.key);
+    const cipher=await crypto.subtle.encrypt({name:'AES-GCM',iv},wrapping,enc.encode(JSON.stringify({data:to64(new Uint8Array(raw)),login:value.authKey})));
+    sessionStorage.setItem(slot,JSON.stringify({id,iv:to64(iv),cipher:to64(new Uint8Array(cipher))}));return
+   }
+   const {iv,cipher}=JSON.parse(previous);
+   const ticket=JSON.parse(dec.decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:from64(iv)},wrapping,from64(cipher))));
+   return {key:await crypto.subtle.importKey('raw',from64(ticket.data),'AES-GCM',false,['encrypt','decrypt']),authKey:ticket.login}
+  }finally{db.close()}
  }
  async function start(pass){
   btn.disabled=true;
@@ -149,11 +172,11 @@ const db='https://avto-journey-home-default-rtdb.europe-west1.firebasedatabase.a
    if(!pass&&old){const prior=await remember(old);key=prior?.key;authKey=prior?.authKey;}
    else if(pass){
     authKey=await crypto.subtle.importKey('raw',enc.encode(pass),{name:'HMAC',hash:'SHA-256'},false,['sign']);const raw=await crypto.subtle.importKey('raw',enc.encode(pass),'PBKDF2',false,['deriveKey']);
-    key=await crypto.subtle.deriveKey({name:'PBKDF2',salt:Uint8Array.from(meta.salt.match(/../g),n=>parseInt(n,16)),iterations:600000,hash:'SHA-256'},raw,{name:'AES-GCM',length:256},false,['encrypt','decrypt'])
+    key=await crypto.subtle.deriveKey({name:'PBKDF2',salt:Uint8Array.from(meta.salt.match(/../g),n=>parseInt(n,16)),iterations:600000,hash:'SHA-256'},raw,{name:'AES-GCM',length:256},true,['encrypt','decrypt'])
    }
    if(!key||!authKey)return;msg.textContent='Проверяю доступ…';if(navigator.onLine)await signIn();
    const html=dec.decode(await unpack('main',meta.files.main,'part/')).replace('href="/app.webmanifest"','href="./app.webmanifest"').replace('href="/apple.png"','href="./apple.png"').replace('href="/login"','href="./"').replace('window.autoFresh=localStorage.length===0','window.autoFresh=!Object.keys(localStorage).some(k=>/^(auto-|kia-|tayron-|sportage-)/.test(k))');
-   if(pass){const id=crypto.randomUUID();await remember(id,{key,authKey});sessionStorage.setItem('avJourneySession',id)}
+   if(pass){try{await remember(null,{key,authKey})}catch{sessionStorage.removeItem('avJourneySession')}}
    field.value='';window.avVault={request,attach};
    document.open();document.write(html);document.close()
   }catch(e){sessionStorage.removeItem('avJourneySession');msg.textContent=e.name==='OperationError'||e.message==='auth'?'Пароль не подошёл. Проверь его в папке проекта на компьютере.':'Не удалось открыть проект. Проверь интернет и открой страницу ещё раз.'}
